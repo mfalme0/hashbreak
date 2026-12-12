@@ -1,0 +1,92 @@
+{
+  "rounds": 64,
+  "prefix_bits": 12,
+  "trials": 10,
+  "expected_attempts": 4096,
+  "trial_results": [
+    {
+      "trial": 1,
+      "attempts": 28960,
+      "success": true,
+      "hash_hex": "c98ae97ca2302568a5b2c1d9795de88ded4540acc0bae37ac53ee89f475976ef",
+      "time_seconds": 0.000478300000395393,
+      "hashes_per_second": 60547773.313944876
+    },
+    {
+      "trial": 2,
+      "attempts": 25696,
+      "success": true,
+      "hash_hex": "c98421fdcb12e2ce438a7a9de8486e9acc56b654ea0f46838c5e00b74dfb0e8e",
+      "time_seconds": 0.000411000000895001,
+      "hashes_per_second": 62520681.129060656
+    },
+    {
+      "trial": 3,
+      "attempts": 32672,
+      "success": true,
+      "hash_hex": "c9857a104d5b5101cde7751ecd87cb964facb6694ee937f26fcd4443673207f5",
+      "time_seconds": 0.0004380999998829793,
+      "hashes_per_second": 74576580.70926045
+    },
+    {
+      "trial": 4,
+      "attempts": 25280,
+      "success": true,
+      "hash_hex": "c98d97f3a854b753ec622b9dbbae7051efb6848421a706df6e32e6ca60dcd4b6",
+      "time_seconds": 0.0003984000013588229,
+      "hashes_per_second": 63453815.04462224
+    },
+    {
+      "trial": 5,
+      "attempts": 38720,
+      "success": true,
+      "hash_hex": "c9870b4eecf6a4b04618cbbe03d28878d5a97f027f8f424c01ab657e64c3dacf",
+      "time_seconds": 0.0005591999997704988,
+      "hashes_per_second": 69241773.9912215
+    },
+    {
+      "trial": 6,
+      "attempts": 26592,
+      "success": true,
+      "hash_hex": "c98cfa90510f91d1baf91450b98cd2d9d2418ba65bfd68cd449b003d9e8694aa",
+      "time_seconds": 0.00047050000102899503,
+      "hashes_per_second": 56518597.113374375
+    },
+    {
+      "trial": 7,
+      "attempts": 26848,
+      "success": true,
+      "hash_hex": "c9887ddb50dffa08ec609fe3a8c13a268b796416d70ef80508c1ba17cd7b6571",
+      "time_seconds": 0.0004150000004301546,
+      "hashes_per_second": 64693975.836558044
+    },
+    {
+      "trial": 8,
+      "attempts": 24928,
+      "success": true,
+      "hash_hex": "c98ba951b139b1230d4f76d1451b9c270ed02ffc7cc71ad45c062a62d6959f85",
+      "time_seconds": 0.0004086999997525709,
+      "hashes_per_second": 60993393.72422692
+    },
+    {
+      "trial": 9,
+      "attempts": 27200,
+      "success": true,
+      "hash_hex": "c98df0088d3a369e72243c96db0958581f1b9f2f766caa566b8aa893d019e5f1",
+      "time_seconds": 0.0003825999992841389,
+      "hashes_per_second": 71092524.96312696
+    },
+    {
+      "trial": 10,
+      "attempts": 32000,
+      "success": true,
+      "hash_hex": "c98c0cd347c627632dd7aedbf424ee74dc3e4a33be20c810d42501ffbb34fb14",
+      "time_seconds": 0.0004467999988264637,
+      "hashes_per_second": 71620412.00548154
+    }
+  ],
+  "total_time_seconds": 0.004408600001625018,
+  "avg_attempts": 28889.6,
+  "hashes_per_second": 65530100.234430976,
+  "ratio_to_expected": 7.053125
+}
