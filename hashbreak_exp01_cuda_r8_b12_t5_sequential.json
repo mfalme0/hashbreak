@@ -1,0 +1,53 @@
+{
+  "rounds": 8,
+  "prefix_bits": 12,
+  "trials": 5,
+  "expected_attempts": 4096,
+  "mode": "sequential",
+  "trial_results": [
+    {
+      "trial": 1,
+      "attempts": 3447,
+      "success": true,
+      "hash_hex": "248323b7581e35072f4953ad8ac064c2d196b5a97036f6c233171ed20933af61",
+      "time_seconds": 0.004605699999956414,
+      "hashes_per_second": 748420.4355543393
+    },
+    {
+      "trial": 2,
+      "attempts": 5446,
+      "success": true,
+      "hash_hex": "248355b2da8c74be99a7c19c110d84d9d0a92bea8ea4219a974048d4d35199e0",
+      "time_seconds": 0.0068580000079236925,
+      "hashes_per_second": 794109.068782112
+    },
+    {
+      "trial": 3,
+      "attempts": 160,
+      "success": true,
+      "hash_hex": "24885cbbc87600685a8d23f28379a4b755e2f998a7929b1e64ce134aaeb48e28",
+      "time_seconds": 0.00029229999927338213,
+      "hashes_per_second": 547382.8272245574
+    },
+    {
+      "trial": 4,
+      "attempts": 22,
+      "success": true,
+      "hash_hex": "2480fad85b8542ba6568d099f98d668286b61f061c53a07d27771158f59f905e",
+      "time_seconds": 0.00016959999629762024,
+      "hashes_per_second": 129716.98396380623
+    },
+    {
+      "trial": 5,
+      "attempts": 9568,
+      "success": true,
+      "hash_hex": "248f369f4da0a1bcce59d16f9e775c60b1b17528da2ff3f8fe670867c49a69ea",
+      "time_seconds": 0.011945199992624111,
+      "hashes_per_second": 800991.19360982
+    }
+  ],
+  "total_time_seconds": 0.02387079999607522,
+  "avg_attempts": 3728.6,
+  "hashes_per_second": 780996.0287491512,
+  "ratio_to_expected": 0.910302734375
+}

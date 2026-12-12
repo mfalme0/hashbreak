@@ -158,10 +158,15 @@ def sha256_reduced(data: bytes, rounds: int = 64) -> bytes:
 
 def xorshift64star(state: int) -> Tuple[int, int]:
     """Xorshift64* RNG - returns (next_state, random_64bits)."""
-    state ^= (state << 13) & 0xFFFFFFFFFFFFFFFF
-    state ^= (state >> 7) & 0xFFFFFFFFFFFFFFFF
-    state ^= (state << 17) & 0xFFFFFFFFFFFFFFFF
-    return state, state & 0xFFFFFFFFFFFFFFFF
+    mask64 = 0xFFFFFFFFFFFFFFFF
+    state ^= (state << 13) & mask64
+    state &= mask64
+    state ^= (state >> 7) & mask64
+    state &= mask64
+    state ^= (state << 17) & mask64
+    state &= mask64
+    # Standard xorshift64* multiplier
+    return state, (state * 0x2545F4914F6CDD1D) & mask64
 
 
 def find_prefix_match(target_prefix: bytes, prefix_bits: int, rounds: int, 
@@ -179,12 +184,16 @@ def find_prefix_match(target_prefix: bytes, prefix_bits: int, rounds: int,
     Returns:
         Tuple of (attempts, matching_hash)
     """
-    # Convert target prefix to integer for bit-level comparison
+    # Prepare target: high bits of first word (big-endian, matches GPU)
+    # Place prefix bytes at high bytes of first 32-bit word
     target_int = int.from_bytes(target_prefix, 'big')
-    # Mask to keep only the relevant prefix bits
-    if prefix_bits < 256:
-        mask = (1 << prefix_bits) - 1
-        target_int &= mask
+    # Shift prefix to high bits of 32-bit word (match GPU big-endian padding)
+    target_int <<= (32 - len(target_prefix) * 8)
+    if prefix_bits < 32:
+        # Mask to high bits of 32-bit word
+        target_int &= (0xFFFFFFFF << (32 - prefix_bits))
+    else:
+        target_int &= 0xFFFFFFFF
     
     # Initialize RNG state
     if seed is not None:
@@ -207,12 +216,14 @@ def find_prefix_match(target_prefix: bytes, prefix_bits: int, rounds: int,
         
         hash_result = sha256_reduced(candidate, rounds)
         
-        # Compare prefix bits
-        hash_int = int.from_bytes(hash_result, 'big')
-        if prefix_bits < 256:
-            hash_int &= mask
+        # Compare high bits of first word (big-endian, matches GPU)
+        first_word = struct.unpack('>I', hash_result[:4])[0]
+        if prefix_bits < 32:
+            mask = 0xFFFFFFFF << (32 - prefix_bits)
+        else:
+            mask = 0xFFFFFFFF
         
-        if hash_int == target_int:
+        if (first_word & mask) == (target_int & mask):
             return attempt, hash_result
     
     return max_attempts, b''
@@ -256,8 +267,25 @@ def run_experiment(rounds: int, prefix_bits: int, trials: int,
     if seed is not None:
         random.seed(seed)
     
-    # Generate a fixed target prefix for all trials
-    target_prefix = os.urandom(prefix_bits // 8)
+    # Generate a fixed target prefix for all trials (deterministic from seed)
+    if seed is not None:
+        rng_state = seed
+        mask64 = 0xFFFFFFFFFFFFFFFF
+        target_bytes = bytearray()
+        target_len = (prefix_bits + 7) // 8
+        while len(target_bytes) < target_len:
+            rng_state ^= (rng_state << 13) & mask64
+            rng_state &= mask64
+            rng_state ^= (rng_state >> 7) & mask64
+            rng_state &= mask64
+            rng_state ^= (rng_state << 17) & mask64
+            rng_state &= mask64
+            rand64 = (rng_state * 0x2545F4914F6CDD1D) & mask64
+            target_bytes.extend(rand64.to_bytes(8, 'big'))
+        target_prefix = bytes(target_bytes[:target_len])
+        print(f"Target prefix (deterministic): {target_prefix.hex()}")
+    else:
+        target_prefix = os.urandom((prefix_bits + 7) // 8)
     
     trial_results = []
     total_attempts = 0

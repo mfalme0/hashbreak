@@ -4,16 +4,16 @@ Project HASHBREAK — Experiment 01 CUDA
 Reduced-round SHA-256 collision search for 12-bit prefix matches on RTX 3050.
 
 Uses CuPy for GPU acceleration without requiring nvcc installation.
+RNG: xorshift64* to match CPU implementation exactly.
 """
 
 import argparse
 import json
 import os
-import struct
 import sys
 import time
 from dataclasses import dataclass, asdict
-from typing import List, Tuple
+from typing import List
 
 import cupy as cp
 import numpy as np
@@ -43,8 +43,8 @@ IV = [
     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
 ]
 
-# CUDA Kernel for reduced-round SHA-256
-# Using only CUDA built-in types (no standard library headers)
+
+# CUDA Kernel for reduced-round SHA-256 with xorshift64* RNG
 SHA256_KERNEL = r'''
 #define ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
 #define SIGMA0(x) (ROTR(x, 2) ^ ROTR(x, 13) ^ ROTR(x, 22))
@@ -58,29 +58,22 @@ typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
 typedef unsigned char uint8_t;
 
+// xorshift64* RNG - matches CPU implementation exactly
+__device__ __forceinline__ uint64_t xorshift64star(uint64_t* state) {
+    uint64_t s = *state;
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    *state = s;
+    return s * 0x2545F4914F6CDD1DULL;  // xorshift64* multiplier
+}
+
 __device__ void sha256_compress(const uint32_t* block, uint32_t* state, int rounds) {
     uint32_t w[64];
-    
-    // Load message schedule
-    for (int i = 0; i < 16; i++) {
-        w[i] = block[i];
-    }
-    
-    for (int i = 16; i < 64; i++) {
-        w[i] = GAMMA1(w[i-2]) + w[i-7] + GAMMA0(w[i-15]) + w[i-16];
-    }
-    
-    // Working variables
-    uint32_t a = state[0];
-    uint32_t b = state[1];
-    uint32_t c = state[2];
-    uint32_t d = state[3];
-    uint32_t e = state[4];
-    uint32_t f = state[5];
-    uint32_t g = state[6];
-    uint32_t h = state[7];
-    
-    // K constants
+    for (int i = 0; i < 16; i++) w[i] = block[i];
+    for (int i = 16; i < 64; i++) w[i] = GAMMA1(w[i-2]) + w[i-7] + GAMMA0(w[i-15]) + w[i-16];
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
     const uint32_t K[64] = {
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
         0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -99,70 +92,96 @@ __device__ void sha256_compress(const uint32_t* block, uint32_t* state, int roun
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
         0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
     };
-    
-    // Main compression loop
     for (int i = 0; i < rounds; i++) {
         uint32_t t1 = h + SIGMA1(e) + CH(e, f, g) + K[i] + w[i];
         uint32_t t2 = SIGMA0(a) + MAJ(a, b, c);
-        h = g;
-        g = f;
-        f = e;
-        e = d + t1;
-        d = c;
-        c = b;
-        b = a;
-        a = t1 + t2;
+        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
     }
-    
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-    state[5] += f;
-    state[6] += g;
-    state[7] += h;
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
 __device__ void sha256_pad_and_hash(const uint8_t* input, int input_len, uint32_t* output, int rounds) {
-    // Pre-processing: padding (single block for 32-byte input)
     uint8_t block[64];
     for (int i = 0; i < 64; i++) block[i] = 0;
     for (int i = 0; i < input_len; i++) block[i] = input[i];
     block[input_len] = 0x80;
-    // Length in bits at the end
     uint64_t bit_len = (uint64_t)input_len * 8;
-    block[56] = (bit_len >> 56) & 0xFF;
-    block[57] = (bit_len >> 48) & 0xFF;
-    block[58] = (bit_len >> 40) & 0xFF;
-    block[59] = (bit_len >> 32) & 0xFF;
-    block[60] = (bit_len >> 24) & 0xFF;
-    block[61] = (bit_len >> 16) & 0xFF;
-    block[62] = (bit_len >> 8) & 0xFF;
-    block[63] = bit_len & 0xFF;
-    
-    // Initialize hash state
+    block[56] = (bit_len >> 56) & 0xFF; block[57] = (bit_len >> 48) & 0xFF;
+    block[58] = (bit_len >> 40) & 0xFF; block[59] = (bit_len >> 32) & 0xFF;
+    block[60] = (bit_len >> 24) & 0xFF; block[61] = (bit_len >> 16) & 0xFF;
+    block[62] = (bit_len >> 8) & 0xFF; block[63] = bit_len & 0xFF;
     uint32_t state[8] = {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     };
-    
-    // Convert block to uint32_t array (big endian)
     uint32_t block_u32[16];
     for (int i = 0; i < 16; i++) {
         block_u32[i] = (block[i*4] << 24) | (block[i*4+1] << 16) | (block[i*4+2] << 8) | block[i*4+3];
     }
-    
-    // Compress
     sha256_compress(block_u32, state, rounds);
-    
-    // Output
-    for (int i = 0; i < 8; i++) {
-        output[i] = state[i];
-    }
+    for (int i = 0; i < 8; i++) output[i] = state[i];
 }
 
-extern "C" __global__ void search_kernel(
+// Sequential search kernel - single thread, matches CPU exactly
+extern "C" __global__ void search_kernel_sequential(
+    const uint32_t* target_prefix,
+    int prefix_bits,
+    int rounds,
+    int max_attempts,
+    uint32_t* found_hash,
+    int* found_flag,
+    unsigned long long* attempts_counter,
+    unsigned long long seed
+) {
+    uint64_t rng_state = seed;
+    
+    uint32_t target[4] = {target_prefix[0], target_prefix[1], target_prefix[2], target_prefix[3]};
+    uint32_t mask = (prefix_bits >= 32) ? 0xFFFFFFFFu : ((0xFFFFFFFFu << (32 - prefix_bits)) & 0xFFFFFFFFu);
+    
+    unsigned long long local_attempts = 0;
+    
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
+        // xorshift64* generates 64 bits; need 4 for 32 bytes
+        uint64_t r0 = xorshift64star(&rng_state);
+        uint64_t r1 = xorshift64star(&rng_state);
+        uint64_t r2 = xorshift64star(&rng_state);
+        uint64_t r3 = xorshift64star(&rng_state);
+        
+        uint8_t input[32];
+        #pragma unroll
+        for (int i = 0; i < 8; i++) {
+            input[i] = (r0 >> (56 - i*8)) & 0xFF;
+        }
+        #pragma unroll
+        for (int i = 0; i < 8; i++) {
+            input[8+i] = (r1 >> (56 - i*8)) & 0xFF;
+        }
+        #pragma unroll
+        for (int i = 0; i < 8; i++) {
+            input[16+i] = (r2 >> (56 - i*8)) & 0xFF;
+        }
+        #pragma unroll
+        for (int i = 0; i < 8; i++) {
+            input[24+i] = (r3 >> (56 - i*8)) & 0xFF;
+        }
+        
+        uint32_t hash[8];
+        sha256_pad_and_hash(input, 32, hash, rounds);
+        
+        local_attempts++;
+        
+        if ((hash[0] & mask) == (target[0] & mask)) {
+            for (int i = 0; i < 8; i++) found_hash[i] = hash[i];
+            *found_flag = 1;
+            break;
+        }
+    }
+    *attempts_counter = local_attempts;
+}
+
+// Parallel search with proper work distribution (no race inflation)
+extern "C" __global__ void search_kernel_parallel(
     const uint32_t* target_prefix,
     int prefix_bits,
     int rounds,
@@ -172,112 +191,62 @@ extern "C" __global__ void search_kernel(
     unsigned long long* attempts_counter,
     unsigned long long seed
 ) {
-    // Each thread searches independently
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int stride = gridDim.x * blockDim.x;
+    int num_threads = gridDim.x * blockDim.x;
     
-    // Simple XORSHIFT RNG per thread
-    unsigned long long rng_state = seed ^ ((unsigned long long)(tid + 1) * 0x9e3779b97f4a7c15ULL);
+    // Each thread gets a unique RNG stream (leapfrog / block split)
+    uint64_t rng_state = seed + (uint64_t)tid * 0x9e3779b97f4a7c15ULL;
     
-    // Target prefix as 128-bit value
     uint32_t target[4] = {target_prefix[0], target_prefix[1], target_prefix[2], target_prefix[3]};
-    
-    // Mask for prefix bits (HIGH bits of first word for big-endian SHA-256)
-    uint32_t mask;
-    if (prefix_bits >= 32) {
-        mask = 0xFFFFFFFFu;
-    } else {
-        mask = (0xFFFFFFFFu << (32 - prefix_bits)) & 0xFFFFFFFFu;
-    }
+    uint32_t mask = (prefix_bits >= 32) ? 0xFFFFFFFFu : ((0xFFFFFFFFu << (32 - prefix_bits)) & 0xFFFFFFFFu);
     
     unsigned long long local_attempts = 0;
     
-    for (int attempt = 0; attempt < max_attempts; attempt += stride) {
-        // Volatile read forces global memory access for immediate visibility
+    for (int attempt = 0; attempt < max_attempts; attempt += num_threads) {
         if (found_flag[0]) break;
         
-        // XORSHIFT RNG - generate 8 uint32 for 32 bytes
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r0 = (uint32_t)rng_state;
+        // 4 x 64-bit = 32 bytes per attempt
+        uint64_t r0 = xorshift64star(&rng_state);
+        uint64_t r1 = xorshift64star(&rng_state);
+        uint64_t r2 = xorshift64star(&rng_state);
+        uint64_t r3 = xorshift64star(&rng_state);
         
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r1 = (uint32_t)rng_state;
-        
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r2 = (uint32_t)rng_state;
-        
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r3 = (uint32_t)rng_state;
-        
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r4 = (uint32_t)rng_state;
-        
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r5 = (uint32_t)rng_state;
-        
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r6 = (uint32_t)rng_state;
-        
-        rng_state ^= rng_state << 13;
-        rng_state ^= rng_state >> 7;
-        rng_state ^= rng_state << 17;
-        uint32_t r7 = (uint32_t)rng_state;
-        
-        // Generate random 32-byte input
         uint8_t input[32];
-        input[0] = (r0 >> 24) & 0xFF; input[1] = (r0 >> 16) & 0xFF; input[2] = (r0 >> 8) & 0xFF; input[3] = r0 & 0xFF;
-        input[4] = (r1 >> 24) & 0xFF; input[5] = (r1 >> 16) & 0xFF; input[6] = (r1 >> 8) & 0xFF; input[7] = r1 & 0xFF;
-        input[8] = (r2 >> 24) & 0xFF; input[9] = (r2 >> 16) & 0xFF; input[10] = (r2 >> 8) & 0xFF; input[11] = r2 & 0xFF;
-        input[12] = (r3 >> 24) & 0xFF; input[13] = (r3 >> 16) & 0xFF; input[14] = (r3 >> 8) & 0xFF; input[15] = r3 & 0xFF;
-        input[16] = (r4 >> 24) & 0xFF; input[17] = (r4 >> 16) & 0xFF; input[18] = (r4 >> 8) & 0xFF; input[19] = r4 & 0xFF;
-        input[20] = (r5 >> 24) & 0xFF; input[21] = (r5 >> 16) & 0xFF; input[22] = (r5 >> 8) & 0xFF; input[23] = r5 & 0xFF;
-        input[24] = (r6 >> 24) & 0xFF; input[25] = (r6 >> 16) & 0xFF; input[26] = (r6 >> 8) & 0xFF; input[27] = r6 & 0xFF;
-        input[28] = (r7 >> 24) & 0xFF; input[29] = (r7 >> 16) & 0xFF; input[30] = (r7 >> 8) & 0xFF; input[31] = r7 & 0xFF;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) input[i] = (r0 >> (56 - i*8)) & 0xFF;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) input[8+i] = (r1 >> (56 - i*8)) & 0xFF;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) input[16+i] = (r2 >> (56 - i*8)) & 0xFF;
+        #pragma unroll
+        for (int i = 0; i < 8; i++) input[24+i] = (r3 >> (56 - i*8)) & 0xFF;
         
         uint32_t hash[8];
         sha256_pad_and_hash(input, 32, hash, rounds);
         
         local_attempts++;
         
-        // Check prefix match
         if ((hash[0] & mask) == (target[0] & mask)) {
-            // Atomic check to see if another thread already found it
             if (atomicCAS((int*)found_flag, 0, 1) == 0) {
-                // We won the race - copy result
-                for (int i = 0; i < 8; i++) {
-                    found_hash[i] = hash[i];
-                }
+                for (int i = 0; i < 8; i++) found_hash[i] = hash[i];
             }
-            __threadfence(); // Ensure write is visible to other threads
+            __threadfence();
             break;
         }
     }
-    
-    // Add local attempts to global counter
     atomicAdd(attempts_counter, local_attempts);
 }
 '''
 
 
-def compile_kernel():
-    """Compile the CUDA kernel using CuPy's NVRTC (runtime compilation)."""
-    print("Compiling CUDA kernel with NVRTC...")
+def compile_kernels():
+    """Compile the CUDA kernels using CuPy's NVRTC."""
+    print("Compiling CUDA kernels with NVRTC...")
     module = cp.RawModule(code=SHA256_KERNEL, backend='nvrtc')
-    return module.get_function('search_kernel')
+    return {
+        'sequential': module.get_function('search_kernel_sequential'),
+        'parallel': module.get_function('search_kernel_parallel')
+    }
 
 
 @dataclass
@@ -296,6 +265,7 @@ class ExperimentResult:
     prefix_bits: int
     trials: int
     expected_attempts: int
+    mode: str  # 'sequential' or 'parallel'
     trial_results: List[TrialResult]
     total_time_seconds: float
     avg_attempts: float
@@ -304,14 +274,12 @@ class ExperimentResult:
 
 
 def run_cuda_trial(kernel, target_prefix: bytes, prefix_bits: int, rounds: int,
-                   max_attempts: int, seed: int, block_size: int = 256,
-                   grid_size: int = 1024) -> TrialResult:
+                   max_attempts: int, seed: int, mode: str = 'sequential') -> TrialResult:
     """Run a single trial on GPU."""
     
-    # Prepare target prefix (128 bits = 4 uint32)
-    target_np = np.frombuffer(target_prefix[:16], dtype='>u4')
-    if len(target_np) < 4:
-        target_np = np.pad(target_np, (0, 4 - len(target_np)), constant_values=0)
+    # Prepare target prefix - pad to 16 bytes for 4 uint32
+    target_padded = target_prefix.ljust(16, b'\x00')
+    target_np = np.frombuffer(target_padded, dtype='>u4')
     target_gpu = cp.asarray(target_np, dtype=cp.uint32)
     
     # Output buffers
@@ -321,12 +289,14 @@ def run_cuda_trial(kernel, target_prefix: bytes, prefix_bits: int, rounds: int,
     
     # Launch kernel
     start_time = time.perf_counter()
-    kernel(
-        (grid_size,), (block_size,),
-        (target_gpu, np.int32(prefix_bits), np.int32(rounds),
-         np.int32(max_attempts), found_hash, found_flag,
-         attempts_counter, np.uint64(seed))
-    )
+    if mode == 'sequential':
+        kernel((1,), (1,), (target_gpu, np.int32(prefix_bits), np.int32(rounds),
+                 np.int32(max_attempts), found_hash, found_flag,
+                 attempts_counter, np.uint64(seed)))
+    else:  # parallel
+        kernel((1024,), (256,), (target_gpu, np.int32(prefix_bits), np.int32(rounds),
+                  np.int32(max_attempts), found_hash, found_flag,
+                  attempts_counter, np.uint64(seed)))
     cp.cuda.Stream.null.synchronize()
     elapsed = time.perf_counter() - start_time
     
@@ -355,24 +325,28 @@ def run_cuda_trial(kernel, target_prefix: bytes, prefix_bits: int, rounds: int,
 
 
 def run_cuda_experiment(rounds: int, prefix_bits: int, trials: int, seed: int = None,
-                        block_size: int = 256, grid_size: int = 1024,
-                        max_attempts: int = 10_000_000) -> ExperimentResult:
+                        mode: str = 'sequential', max_attempts: int = 10_000_000,
+                        target_prefix: bytes = None) -> ExperimentResult:
     """Run full experiment on GPU."""
     
     if seed is not None:
         np.random.seed(seed)
     
-    # Compile kernel
-    kernel = compile_kernel()
+    kernels = compile_kernels()
+    kernel = kernels[mode]
     
-    # Generate fixed target prefix for all trials
-    target_prefix = os.urandom(16)  # 128 bits
+    # Generate fixed target prefix for all trials (match CPU: prefix_bits // 8 bytes)
+    if target_prefix is None:
+        target_prefix = os.urandom((prefix_bits + 7) // 8)
+    elif len(target_prefix) < (prefix_bits + 7) // 8:
+        target_prefix = target_prefix + os.urandom(((prefix_bits + 7) // 8) - len(target_prefix))
     
     trial_results = []
     total_attempts = 0
     total_time = 0.0
     
-    print(f"  GPU Config: {grid_size} blocks x {block_size} threads = {grid_size * block_size} parallel workers")
+    mode_str = 'sequential (1 thread)' if mode == 'sequential' else 'parallel (262144 threads)'
+    print(f"  GPU Mode: {mode_str}")
     
     for trial in range(1, trials + 1):
         trial_seed = seed + trial if seed is not None else None
@@ -381,17 +355,16 @@ def run_cuda_experiment(rounds: int, prefix_bits: int, trials: int, seed: int = 
         result = run_cuda_trial(
             kernel, target_prefix, prefix_bits, rounds,
             max_attempts, trial_seed or np.random.randint(0, 2**31),
-            block_size, grid_size
+            mode
         )
         
-        # Update trial number
         result.trial = trial
         trial_results.append(result)
         total_attempts += result.attempts
         total_time += result.time_seconds
         
         status = 'OK' if result.success else 'TIMEOUT'
-        print(f"{result.attempts:10d} attempts ({status})  {result.time_seconds:.3f}s  {result.hashes_per_second:,.0f} H/s")
+        print(f"{result.attempts:10d} attempts ({status})  {result.time_seconds:.4f}s  {result.hashes_per_second:,.0f} H/s")
     
     expected = 2 ** prefix_bits
     avg_attempts = total_attempts / trials
@@ -403,6 +376,7 @@ def run_cuda_experiment(rounds: int, prefix_bits: int, trials: int, seed: int = 
         prefix_bits=prefix_bits,
         trials=trials,
         expected_attempts=expected,
+        mode=mode,
         trial_results=trial_results,
         total_time_seconds=total_time,
         avg_attempts=avg_attempts,
@@ -415,7 +389,7 @@ def save_results(result: ExperimentResult, output_dir: str = "."):
     """Save experiment results to JSON log file."""
     os.makedirs(output_dir, exist_ok=True)
     
-    filename = f"hashbreak_exp01_cuda_r{result.rounds}_b{result.prefix_bits}_t{result.trials}.json"
+    filename = f"hashbreak_exp01_cuda_r{result.rounds}_b{result.prefix_bits}_t{result.trials}_{result.mode}.json"
     filepath = os.path.join(output_dir, filename)
     
     data = asdict(result)
@@ -435,10 +409,11 @@ def print_summary(result: ExperimentResult):
     print(f"Rounds:              {result.rounds}")
     print(f"Prefix bits:         {result.prefix_bits}")
     print(f"Trials:              {result.trials}")
+    print(f"Mode:                {result.mode}")
     print(f"Expected attempts:   {result.expected_attempts:,}")
     print(f"Average attempts:    {result.avg_attempts:,.1f}")
     print(f"Ratio to expected:   {result.ratio_to_expected:.4f}")
-    print(f"Total time:          {result.total_time_seconds:.3f}s")
+    print(f"Total time:          {result.total_time_seconds:.4f}s")
     print(f"Hashes/second:       {result.hashes_per_second:,.0f}")
     print(f"{'='*60}")
     
@@ -463,10 +438,9 @@ def main():
                         help='Number of independent trials (default: 20)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Random seed for reproducibility')
-    parser.add_argument('--block-size', type=int, default=256,
-                        help='CUDA block size (default: 256)')
-    parser.add_argument('--grid-size', type=int, default=1024,
-                        help='CUDA grid size (default: 1024)')
+    parser.add_argument('--mode', type=str, default='sequential',
+                        choices=['sequential', 'parallel'],
+                        help='Search mode: sequential (1 thread, matches CPU) or parallel (262K threads, throughput)')
     parser.add_argument('--max-attempts', type=int, default=10_000_000,
                         help='Max attempts per trial (default: 10M)')
     parser.add_argument('--output-dir', type=str, default='.',
@@ -485,9 +459,29 @@ def main():
         print(f"Random seed: {args.seed}")
     print(f"{'-'*60}")
     
+    # Generate target prefix deterministically from seed (match CPU)
+    target_prefix = None
+    if args.seed is not None:
+        # Use xorshift64* to generate target prefix from seed
+        rng_state = args.seed
+        mask64 = 0xFFFFFFFFFFFFFFFF
+        target_bytes = bytearray()
+        target_len = (args.bits + 7) // 8
+        while len(target_bytes) < target_len:
+            rng_state ^= (rng_state << 13) & mask64
+            rng_state &= mask64
+            rng_state ^= (rng_state >> 7) & mask64
+            rng_state &= mask64
+            rng_state ^= (rng_state << 17) & mask64
+            rng_state &= mask64
+            rand64 = (rng_state * 0x2545F4914F6CDD1D) & mask64
+            target_bytes.extend(rand64.to_bytes(8, 'big'))
+        target_prefix = bytes(target_bytes[:target_len])
+        print(f"Target prefix (deterministic): {target_prefix.hex()}")
+    
     result = run_cuda_experiment(
         args.rounds, args.bits, args.trials, args.seed,
-        args.block_size, args.grid_size, args.max_attempts
+        args.mode, args.max_attempts, target_prefix
     )
     print_summary(result)
     save_results(result, args.output_dir)
